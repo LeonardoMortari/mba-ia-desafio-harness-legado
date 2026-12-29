@@ -197,6 +197,35 @@ function matchesPackage(spec, pkgName) {
   return spec === pkgName || spec.startsWith(`${pkgName}/`)
 }
 
+const FORBIDDEN_LOCAL_ADDR_REGEX = /(?:localhost|127\.0\.0\.1):(?:4000|5173)\b|\/tmp\/balcao\b/i
+
+function hasHardcodedLocalAddress(sourceFile) {
+  let found = false
+
+  function checkText(text) {
+    if (FORBIDDEN_LOCAL_ADDR_REGEX.test(text)) {
+      found = true
+    }
+  }
+
+  function visit(node) {
+    if (found) return
+    if (
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddle(node) ||
+      ts.isTemplateTail(node)
+    ) {
+      checkText(node.text)
+    }
+    ts.forEachChild(node, visit)
+  }
+
+  visit(sourceFile)
+  return found
+}
+
 export function runAstChecks(rootDir) {
   const violations = []
   const exts = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']
@@ -221,6 +250,15 @@ export function runAstChecks(rootDir) {
     if (rel.startsWith('web/src/') && !rel.startsWith('web/src/config/')) {
       if (hasImportMetaEnvAccess(sourceFile)) {
         violations.push({ rule: 'G5', file: rel })
+      }
+    }
+
+    // G12: proibe enderecos locais fixos (localhost:4000/5173, /tmp/balcao) fora de config/ e testes
+    const isTestFile = rel.endsWith('.test.ts') || rel.endsWith('.test.tsx')
+    const isConfigFile = rel.startsWith('api/src/config/') || rel.startsWith('web/src/config/')
+    if ((rel.startsWith('api/src/') || rel.startsWith('web/src/')) && !isConfigFile && !isTestFile) {
+      if (hasHardcodedLocalAddress(sourceFile)) {
+        violations.push({ rule: 'G12', file: rel })
       }
     }
 
@@ -259,6 +297,23 @@ export function runAstChecks(rootDir) {
       if (rel.startsWith('web/')) {
         if ((targetRel && targetRel.startsWith('api/')) || spec.startsWith('api/')) {
           violations.push({ rule: 'G8', file: rel })
+        }
+      }
+
+      // G11: api/src/domain/ e puro e nao importa camadas externas nem infraestrutura
+      if (rel.startsWith('api/src/domain/')) {
+        const forbiddenLayer =
+          targetRel &&
+          /^api\/src\/(http|services|repositories|integrations|jobs|config)\//.test(targetRel)
+        const forbiddenPkg =
+          matchesPackage(spec, 'express') ||
+          matchesPackage(spec, 'multer') ||
+          matchesPackage(spec, '@types/express') ||
+          matchesPackage(spec, '@types/multer') ||
+          matchesPackage(spec, '@prisma/client') ||
+          matchesPackage(spec, 'openai')
+        if (forbiddenLayer || forbiddenPkg) {
+          violations.push({ rule: 'G11', file: rel })
         }
       }
     }
