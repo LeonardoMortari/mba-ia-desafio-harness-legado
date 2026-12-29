@@ -1,0 +1,5 @@
+import { prisma } from '../repositories/prisma'
+
+export function checkDomainLeak() {
+  return Boolean(prisma)
+}

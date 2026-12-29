@@ -53,6 +53,15 @@ module.exports = {
       from: { path: '^(api/src|web/src)/' },
       to: { circular: true },
     },
+    {
+      name: 'G11-pure-domain',
+      severity: 'error',
+      comment: 'G11: api/src/domain/ e nucleo puro e nao importa outras camadas ou infraestrutura',
+      from: { path: '^api/src/domain/' },
+      to: {
+        path: '^api/src/(http|services|repositories|integrations|jobs|config)/|(^|/)((@types/)?(express|multer)|@prisma/client|openai)(/|$)',
+      },
+    },
   ],
   options: {
     tsPreCompilationDeps: true,

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+cd "$ROOT_DIR"
+
+echo "[pre-commit] Verificando tipos (G1: tsc --noEmit em api/ e web/)..."
+./api/node_modules/.bin/tsc --noEmit -p api/tsconfig.json
+./web/node_modules/.bin/tsc --noEmit -p web/tsconfig.json
+
+echo "[pre-commit] Verificando lint (G2: eslint --max-warnings=0 em api/src e web/src)..."
+./node_modules/.bin/eslint --config eslint.config.mjs --max-warnings=0 api/src web/src
+
+echo "[pre-commit] Tipo e lint OK."

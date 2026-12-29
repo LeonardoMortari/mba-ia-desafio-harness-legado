@@ -1,0 +1,1 @@
+export const hardcodedApiUrl = 'http://localhost:4000/api/health'
