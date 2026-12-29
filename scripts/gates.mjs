@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { runAstChecks } from '../gates/check-ast.mjs'
 
@@ -20,6 +20,29 @@ function binPath(dir, name) {
   return path.join(dir, 'node_modules', '.bin', process.platform === 'win32' ? `${name}.cmd` : name)
 }
 
+function runAsync(cmd, args, { cwd }) {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, {
+      cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString()
+    })
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString()
+    })
+    child.on('error', (err) => {
+      resolve({ status: 1, stdout, stderr: `${stderr}\n${err.message}` })
+    })
+    child.on('close', (code) => {
+      resolve({ status: code ?? 1, stdout, stderr })
+    })
+  })
+}
+
 function extractJson(text) {
   const trimmed = text.trim()
   if (!trimmed) return null
@@ -32,7 +55,7 @@ function extractJson(text) {
       try {
         return JSON.parse(trimmed.slice(start, end + 1))
       } catch {
-        return null
+        // fallback to array
       }
     }
     const arrStart = trimmed.indexOf('[')
@@ -48,47 +71,36 @@ function extractJson(text) {
   }
 }
 
-function checkG1Typecheck() {
+async function checkG1Target(target) {
   const violations = []
-  const targets = [
-    { dir: path.join(ROOT_DIR, 'api'), label: 'api' },
-    { dir: path.join(ROOT_DIR, 'web'), label: 'web' },
-  ]
-
-  for (const target of targets) {
-    const tscBin = binPath(target.dir, 'tsc')
-    const res = spawnSync(tscBin, ['--noEmit', '--pretty', 'false'], {
-      cwd: target.dir,
-      encoding: 'utf8',
-    })
-    if (res.status !== 0) {
-      const output = `${res.stdout || ''}\n${res.stderr || ''}`
-      const regex = /^([^\s(][^(\r\n]*?)\(\d+,\d+\):\s+error\s+TS\d+:/gm
-      let matched = false
-      let m
-      while ((m = regex.exec(output)) !== null) {
-        matched = true
-        violations.push({ rule: 'G1', file: normalizeRel(m[1].trim(), target.dir) })
-      }
-      if (!matched) {
-        violations.push({ rule: 'G1', file: `${target.label}/tsconfig.json` })
-      }
+  const tscBin = binPath(target.dir, 'tsc')
+  const res = await runAsync(tscBin, ['--noEmit', '--pretty', 'false'], { cwd: target.dir })
+  if (res.status !== 0) {
+    const output = `${res.stdout}\n${res.stderr}`
+    const regex = /^([^\s(][^(\r\n]*?)\(\d+,\d+\):\s+error\s+TS\d+:/gm
+    let matched = false
+    let m
+    while ((m = regex.exec(output)) !== null) {
+      matched = true
+      violations.push({ rule: 'G1', file: normalizeRel(m[1].trim(), target.dir) })
+    }
+    if (!matched) {
+      violations.push({ rule: 'G1', file: `${target.label}/tsconfig.json` })
     }
   }
-
   return violations
 }
 
-function checkG2Lint() {
+async function checkG2Lint() {
   const violations = []
   const eslintBin = binPath(ROOT_DIR, 'eslint')
-  const res = spawnSync(
+  const res = await runAsync(
     eslintBin,
     ['--config', path.join(ROOT_DIR, 'eslint.config.mjs'), '--max-warnings=0', '--format', 'json', 'api/src', 'web/src'],
-    { cwd: ROOT_DIR, encoding: 'utf8' },
+    { cwd: ROOT_DIR },
   )
 
-  const parsed = extractJson(res.stdout || '')
+  const parsed = extractJson(res.stdout)
   if (Array.isArray(parsed)) {
     for (const entry of parsed) {
       if ((entry.errorCount || 0) > 0 || (entry.warningCount || 0) > 0) {
@@ -102,17 +114,14 @@ function checkG2Lint() {
   return violations
 }
 
-function checkG3UnitTests() {
+async function checkG3UnitTests() {
   const violations = []
   const apiDir = path.join(ROOT_DIR, 'api')
   const vitestBin = binPath(apiDir, 'vitest')
-  const res = spawnSync(vitestBin, ['run', '--reporter=json'], {
-    cwd: apiDir,
-    encoding: 'utf8',
-  })
+  const res = await runAsync(vitestBin, ['run', '--reporter=json'], { cwd: apiDir })
 
   if (res.status !== 0) {
-    const parsed = extractJson(res.stdout || '')
+    const parsed = extractJson(res.stdout)
     let matched = false
     if (parsed && Array.isArray(parsed.testResults)) {
       for (const suite of parsed.testResults) {
@@ -123,7 +132,7 @@ function checkG3UnitTests() {
       }
     }
     if (!matched) {
-      const combined = `${res.stdout || ''}\n${res.stderr || ''}`
+      const combined = `${res.stdout}\n${res.stderr}`
       const regex = /((?:api\/)?src\/[^\s:'")]+?\.test\.ts)/g
       let m
       while ((m = regex.exec(combined)) !== null) {
@@ -140,16 +149,16 @@ function checkG3UnitTests() {
   return violations
 }
 
-function checkDepCruiser() {
+async function checkDepCruiser() {
   const violations = []
   const depcruiseBin = binPath(ROOT_DIR, 'depcruise')
-  const res = spawnSync(
+  const res = await runAsync(
     depcruiseBin,
     ['--config', path.join(ROOT_DIR, 'gates', 'depcruiser.config.cjs'), '--output-type', 'json', 'api/src', 'web/src'],
-    { cwd: ROOT_DIR, encoding: 'utf8' },
+    { cwd: ROOT_DIR },
   )
 
-  const parsed = extractJson(res.stdout || '')
+  const parsed = extractJson(res.stdout)
   const list = parsed?.summary?.violations
   if (Array.isArray(list)) {
     for (const v of list) {
@@ -174,54 +183,59 @@ function checkDepCruiser() {
   return violations
 }
 
-function checkG10Knip() {
+async function checkG10Target(target) {
   const violations = []
   const knipBin = binPath(ROOT_DIR, 'knip')
-  const targets = [
-    { name: 'api', dir: path.join(ROOT_DIR, 'api'), config: path.join(ROOT_DIR, 'gates', 'knip.api.json') },
-    { name: 'web', dir: path.join(ROOT_DIR, 'web'), config: path.join(ROOT_DIR, 'gates', 'knip.web.json') },
-  ]
+  const res = await runAsync(knipBin, ['--config', target.config, '--reporter', 'json'], { cwd: target.dir })
+  const parsed = extractJson(res.stdout)
 
-  for (const target of targets) {
-    const res = spawnSync(knipBin, ['--config', target.config, '--reporter', 'json'], {
-      cwd: target.dir,
-      encoding: 'utf8',
-    })
-    const parsed = extractJson(res.stdout || '')
-    if (parsed) {
-      if (Array.isArray(parsed.files)) {
-        for (const f of parsed.files) {
-          violations.push({ rule: 'G10', file: normalizeRel(f, target.dir) })
-        }
+  if (parsed) {
+    // Knip <= 5 format: top-level files array
+    if (Array.isArray(parsed.files)) {
+      for (const f of parsed.files) {
+        const name = typeof f === 'string' ? f : f?.name
+        if (name) violations.push({ rule: 'G10', file: normalizeRel(name, target.dir) })
       }
-      if (Array.isArray(parsed.issues)) {
-        for (const issue of parsed.issues) {
-          const issueFile = issue.file ? normalizeRel(issue.file, target.dir) : `${target.name}/package.json`
-          const depLists = [issue.dependencies, issue.devDependencies, issue.optionalPeerDependencies]
-          for (const deps of depLists) {
-            if (!Array.isArray(deps)) continue
-            for (const dep of deps) {
-              const depName = typeof dep === 'string' ? dep : dep?.name
-              if (depName) {
-                violations.push({ rule: 'G10', file: `${target.name}/package.json`, detail: depName })
-              }
+    }
+    // Knip 5/6 format: issues array
+    if (Array.isArray(parsed.issues)) {
+      for (const issue of parsed.issues) {
+        const issueFile = issue.file ? normalizeRel(issue.file, target.dir) : `${target.name}/package.json`
+
+        // Knip 6 reports unused files inside issue.files
+        if (Array.isArray(issue.files)) {
+          for (const unusedFile of issue.files) {
+            const name = typeof unusedFile === 'string' ? unusedFile : unusedFile?.name
+            if (name) violations.push({ rule: 'G10', file: normalizeRel(name, target.dir) })
+          }
+        }
+
+        const depLists = [issue.dependencies, issue.devDependencies, issue.optionalPeerDependencies]
+        for (const deps of depLists) {
+          if (!Array.isArray(deps)) continue
+          for (const dep of deps) {
+            const depName = typeof dep === 'string' ? dep : dep?.name
+            if (depName) {
+              violations.push({ rule: 'G10', file: `${target.name}/package.json`, detail: depName })
             }
           }
-          const hasUnusedExports =
-            (Array.isArray(issue.exports) && issue.exports.length > 0) ||
-            (Array.isArray(issue.types) && issue.types.length > 0) ||
-            (Array.isArray(issue.nsExports) && issue.nsExports.length > 0) ||
-            (Array.isArray(issue.nsTypes) && issue.nsTypes.length > 0) ||
-            (Array.isArray(issue.duplicates) && issue.duplicates.length > 0) ||
-            (Array.isArray(issue.enumMembers) && issue.enumMembers.length > 0)
-          if (hasUnusedExports) {
-            violations.push({ rule: 'G10', file: issueFile })
-          }
+        }
+
+        const hasUnusedExports =
+          (Array.isArray(issue.exports) && issue.exports.length > 0) ||
+          (Array.isArray(issue.types) && issue.types.length > 0) ||
+          (Array.isArray(issue.nsExports) && issue.nsExports.length > 0) ||
+          (Array.isArray(issue.nsTypes) && issue.nsTypes.length > 0) ||
+          (Array.isArray(issue.namespaceMembers) && issue.namespaceMembers.length > 0) ||
+          (Array.isArray(issue.duplicates) && issue.duplicates.length > 0) ||
+          (Array.isArray(issue.enumMembers) && issue.enumMembers.length > 0)
+        if (hasUnusedExports) {
+          violations.push({ rule: 'G10', file: issueFile })
         }
       }
-    } else if (res.status !== 0) {
-      violations.push({ rule: 'G10', file: `${target.name}/package.json` })
     }
+  } else if (res.status !== 0) {
+    violations.push({ rule: 'G10', file: `${target.name}/package.json` })
   }
 
   return violations
@@ -232,28 +246,33 @@ function ruleOrder(rule) {
   return m ? Number(m[1]) : 999
 }
 
-function main() {
-  const all = []
-  const checks = [
-    ['G1', checkG1Typecheck],
-    ['G2', checkG2Lint],
-    ['G3', checkG3UnitTests],
-    ['DEPCRUISER', checkDepCruiser],
-    ['AST', () => runAstChecks(ROOT_DIR)],
-    ['G10', checkG10Knip],
-  ]
-
-  for (const [label, fn] of checks) {
-    try {
-      const found = fn()
-      all.push(...found)
-    } catch (err) {
-      console.error(`[gates] Erro inesperado ao executar ${label}:`, err.message)
-      all.push({ rule: label.startsWith('G') ? label : 'G1', file: 'scripts/gates.mjs' })
-    }
+async function runSafe(label, fn) {
+  try {
+    return await fn()
+  } catch (err) {
+    console.error(`[gates] Erro inesperado ao executar ${label}:`, err.message)
+    return [{ rule: label.startsWith('G') ? label : 'G1', file: 'scripts/gates.mjs' }]
   }
+}
 
-  // Deduplica e ordena
+async function main() {
+  const results = await Promise.all([
+    runSafe('G1-api', () => checkG1Target({ dir: path.join(ROOT_DIR, 'api'), label: 'api' })),
+    runSafe('G1-web', () => checkG1Target({ dir: path.join(ROOT_DIR, 'web'), label: 'web' })),
+    runSafe('G2', checkG2Lint),
+    runSafe('G3', checkG3UnitTests),
+    runSafe('DEPCRUISER', checkDepCruiser),
+    runSafe('AST', () => runAstChecks(ROOT_DIR)),
+    runSafe('G10-api', () =>
+      checkG10Target({ name: 'api', dir: path.join(ROOT_DIR, 'api'), config: path.join(ROOT_DIR, 'gates', 'knip.api.json') }),
+    ),
+    runSafe('G10-web', () =>
+      checkG10Target({ name: 'web', dir: path.join(ROOT_DIR, 'web'), config: path.join(ROOT_DIR, 'gates', 'knip.web.json') }),
+    ),
+  ])
+
+  const all = results.flat()
+
   const uniqueMap = new Map()
   for (const v of all) {
     const line = v.detail ? `${v.rule} ${v.file} ${v.detail}` : `${v.rule} ${v.file}`
@@ -268,14 +287,15 @@ function main() {
 
   if (sorted.length === 0) {
     console.log('Gates: OK (0 violacoes)')
-    process.exit(0)
+    process.exitCode = 0
+    return
   }
 
   console.log(`Gates: FALHOU (${sorted.length} violacao(oes))`)
   for (const item of sorted) {
     console.log(item.line)
   }
-  process.exit(1)
+  process.exitCode = 1
 }
 
 main()
