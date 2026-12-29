@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -118,10 +119,20 @@ async function checkG3UnitTests() {
   const violations = []
   const apiDir = path.join(ROOT_DIR, 'api')
   const vitestBin = binPath(apiDir, 'vitest')
-  const res = await runAsync(vitestBin, ['run', '--reporter=json'], { cwd: apiDir })
+  const reportFile = path.join(os.tmpdir(), `balcao-vitest-${process.pid}-${Date.now()}.json`)
+  const res = await runAsync(vitestBin, ['run', '--reporter=json', `--outputFile=${reportFile}`], { cwd: apiDir })
+
+  let reportText = res.stdout
+  if (fs.existsSync(reportFile)) {
+    try {
+      reportText = fs.readFileSync(reportFile, 'utf8')
+    } finally {
+      fs.rmSync(reportFile, { force: true })
+    }
+  }
 
   if (res.status !== 0) {
-    const parsed = extractJson(res.stdout)
+    const parsed = extractJson(reportText)
     let matched = false
     if (parsed && Array.isArray(parsed.testResults)) {
       for (const suite of parsed.testResults) {
