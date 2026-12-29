@@ -4,10 +4,11 @@ import crypto from 'crypto'
 import type { Request } from 'express'
 import { HttpError } from '../http/errors'
 import { CurrentUser } from '../domain/ticket'
+import { env } from '../config/env'
 import { AttachmentRepository } from '../repositories/attachment-repository'
 import { TicketService } from './ticket-service'
 
-const uploadDir = process.env.UPLOAD_DIR || '/tmp/balcao/uploads'
+const uploadDir = env.UPLOAD_DIR
 
 const MAX_SIZE = 5 * 1024 * 1024
 const ALLOWED_TYPES = ['image/png', 'image/jpeg', 'application/pdf', 'text/plain']

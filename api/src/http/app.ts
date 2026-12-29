@@ -1,5 +1,6 @@
 import express from 'express'
 import cors from 'cors'
+import { env } from '../config/env'
 import healthRoutes from './routes/health'
 import authRoutes from './routes/auth'
 import ticketRoutes from './routes/tickets'
@@ -9,7 +10,8 @@ import { errorHandler, notFoundHandler } from './errors'
 
 export const app = express()
 
-app.use(cors({ origin: 'http://localhost:5173' }))
+const corsOrigins = env.CORS_ORIGIN.split(',').map((origin) => origin.trim())
+app.use(cors({ origin: corsOrigins.length === 1 ? corsOrigins[0] : corsOrigins }))
 app.use(express.json())
 
 app.use('/api/health', healthRoutes)

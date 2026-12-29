@@ -1,0 +1,9 @@
+{
+  "name": "balcao-harness",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "up": "node scripts/up.mjs",
+    "down": "node scripts/down.mjs"
+  }
+}
